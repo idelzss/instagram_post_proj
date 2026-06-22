@@ -21,6 +21,7 @@ DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 INSTAGRAM_ACCESS_TOKEN = os.getenv("INSTAGRAM_ACCESS_TOKEN")
 INSTAGRAM_ACCOUNT_ID = os.getenv("INSTAGRAM_ACCOUNT_ID")
+HF_API_KEY = os.getenv("HF_API_KEY")
 PUBLIC_SERVER_URL = os.getenv("PUBLIC_SERVER_URL", "http://localhost:8000")
 
 MODEL_NAME = os.getenv("MODEL_NAME", "llama-3.3-70b-versatile")

@@ -50,15 +50,14 @@ async def generate_background(
     2. Try Unsplash Source API with those keywords
     3. Fallback to Lorem Picsum
     """
-    # Get English keywords from the text
+    # Get English prompt from the text
     try:
-        keywords = await translate_for_image_prompt(text_context)
-        # Clean up — take first 3 words max for search
-        keywords = " ".join(keywords.split()[:3])
-    except Exception:
-        keywords = "nature abstract"
+        prompt = await translate_for_image_prompt(text_context)
+    except Exception as e:
+        logger.warning(f"Failed to generate prompt from text: {e}")
+        prompt = "A beautiful aesthetic abstract nature background, soft light, blurred"
     
-    logger.info(f"Fetching background for slide {slide_index + 1}: keywords='{keywords}'")
+    logger.info(f"Generating background for slide {slide_index + 1} with prompt: '{prompt[:100]}...'")
     
     close_session = False
     if session is None:
@@ -68,17 +67,53 @@ async def generate_background(
     image_data = None
     
     try:
-        # Strategy 1: Unsplash Source API (keyword search)
-        encoded_kw = quote(keywords)
-        unsplash_url = f"https://source.unsplash.com/{IMG_W}x{IMG_H}/?{encoded_kw}"
-        image_data = await _fetch_image(session, unsplash_url, timeout=20)
-        
-        if image_data and len(image_data) > 10000:
-            logger.info(f"Slide {slide_index + 1}: Unsplash OK ({len(image_data) / 1024:.0f} KB)")
-            return image_data
+        # Strategy 1: Hugging Face Inference API (FLUX.1-schnell)
+        if config.HF_API_KEY and config.HF_API_KEY != "your_huggingface_api_key_here":
+            try:
+                url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+                headers = {
+                    "Authorization": f"Bearer {config.HF_API_KEY}",
+                    "Content-Type": "application/json",
+                }
+                payload = {
+                    "inputs": prompt,
+                }
+                
+                max_retries = 3
+                for attempt in range(max_retries):
+                    logger.info(f"Slide {slide_index + 1}: HF Request (attempt {attempt + 1}/{max_retries})...")
+                    async with session.post(
+                        url,
+                        headers=headers,
+                        json=payload,
+                        timeout=aiohttp.ClientTimeout(total=45)
+                    ) as resp:
+                        if resp.status == 200:
+                            image_data = await resp.read()
+                            if image_data and len(image_data) > 10000:
+                                logger.info(f"Slide {slide_index + 1}: HF OK ({len(image_data) / 1024:.0f} KB)")
+                                return image_data
+                        elif resp.status == 503:
+                            try:
+                                error_data = await resp.json()
+                                estimated_time = error_data.get("estimated_time", 10.0)
+                            except Exception:
+                                estimated_time = 10.0
+                            wait_sec = min(estimated_time, 15.0)
+                            logger.warning(f"Slide {slide_index + 1}: HF Model loading (503). Waiting {wait_sec}s...")
+                            await asyncio.sleep(wait_sec)
+                        else:
+                            resp_text = await resp.text()
+                            logger.warning(f"Slide {slide_index + 1}: HF Generation failed ({resp.status}): {resp_text[:150]}")
+                            if attempt < max_retries - 1:
+                                await asyncio.sleep(3.0)
+            except Exception as e:
+                logger.warning(f"Slide {slide_index + 1}: HF Generation error: {e}")
+        else:
+            logger.warning("HF_API_KEY not configured in .env. Falling back to Picsum.")
         
         # Strategy 2: Picsum (random beautiful photo)
-        seed = slide_index * 42 + hash(keywords) % 1000
+        seed = slide_index * 42 + hash(prompt) % 1000
         picsum_url = f"https://picsum.photos/seed/{seed}/{IMG_W}/{IMG_H}"
         image_data = await _fetch_image(session, picsum_url, timeout=20)
         

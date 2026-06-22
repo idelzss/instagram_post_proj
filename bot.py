@@ -34,11 +34,6 @@ import config
 from text_processor import process_text, generate_description
 from image_generator import generate_backgrounds_batch
 from slide_composer import compose_all_slides
-from instagram_publisher import (
-    create_carousel_post,
-    start_image_server,
-    InstagramPublishError,
-)
 from dashboard import dashboard, start_dashboard
 
 # ─── Logging ───────────────────────────────────────────────────
@@ -124,10 +119,9 @@ def get_description_keyboard() -> types.InlineKeyboardMarkup:
 
 def get_publish_keyboard() -> types.InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="🚀 Опублікувати", callback_data=CB_PUBLISH)
     builder.button(text="✏️ Змінити опис", callback_data=CB_EDIT_DESC)
-    builder.button(text="❌ Скасувати", callback_data=CB_CANCEL)
-    builder.adjust(2, 1)
+    builder.button(text="✅ Завершити", callback_data=CB_CANCEL)
+    builder.adjust(1, 1)
     return builder.as_markup()
 
 
@@ -575,8 +569,11 @@ async def cb_description_ai(callback: CallbackQuery, state: FSMContext):
         await state.update_data(description=description)
         
         await callback.message.edit_text(
-            f"📝 <b>Згенерований опис:</b>\n\n{description}\n\n"
-            "Підтвердіть публікацію або змініть опис:",
+            f"📝 <b>Ваш опис для посту:</b>\n\n<code>{description}</code>\n\n"
+            "✨ <b>Карусель готова!</b>\n"
+            "1. Завантажте слайди, надіслані вище.\n"
+            "2. Скопіюйте опис (натисніть на текст вище).\n"
+            "3. Опублікуйте пост в Instagram вручну! 🎉",
             reply_markup=get_publish_keyboard(),
         )
         await state.set_state(BotStates.publish_confirm)
@@ -595,7 +592,7 @@ async def cb_description_custom(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await callback.message.edit_text(
         "✍️ <b>Напишіть свій опис для посту:</b>\n\n"
-        "Надішліть текст опису наступним повідомленням."
+        "Надішліть опис наступним повідомленням."
     )
     await state.set_state(BotStates.awaiting_description)
 
@@ -607,89 +604,22 @@ async def handle_custom_description(message: Message, state: FSMContext):
     await state.update_data(description=description)
     
     await message.answer(
-        f"📝 <b>Ваш опис:</b>\n\n{description}\n\n"
-        "Підтвердіть публікацію або змініть опис:",
+        f"📝 <b>Ваш опис для посту:</b>\n\n<code>{description}</code>\n\n"
+        "✨ <b>Карусель готова!</b>\n"
+        "1. Завантажте слайди, надіслані вище.\n"
+        "2. Скопіюйте опис (натисніть на текст вище).\n"
+        "3. Опублікуйте пост в Instagram вручну! 🎉",
         reply_markup=get_publish_keyboard(),
     )
     await state.set_state(BotStates.publish_confirm)
 
 
-# ─── Publish callbacks ────────────────────────────────────────
-@router.callback_query(BotStates.publish_confirm, F.data == CB_PUBLISH)
-async def cb_publish(callback: CallbackQuery, state: FSMContext):
-    await callback.answer("🚀 Публікую...")
-    data = await state.get_data()
-    slide_paths = [Path(p) for p in data.get("slide_paths", [])]
-    description = data.get("description", "")
-    
-    if not slide_paths:
-        await callback.message.edit_text("❌ Помилка: слайди не знайдено.")
-        await state.set_state(BotStates.idle)
-        return
-    
-    await callback.message.edit_text("🚀 <b>Публікую в Instagram...</b>\n\n⏳ Завантаження зображень...")
-    await state.set_state(BotStates.publishing)
-    dashboard.update_stage("publishing", "processing", "Завантаження зображень...", 20)
-    
-    server_runner = None
-    try:
-        # Start temporary image server
-        server_runner, image_urls = await start_image_server(slide_paths)
-        
-        dashboard.update_stage("publishing", "processing", "Створення каруселі...", 50)
-        await callback.message.edit_text(
-            "🚀 <b>Публікую в Instagram...</b>\n\n"
-            "✅ Сервер зображень запущено\n"
-            "⏳ Створення каруселі..."
-        )
-        
-        # Publish to Instagram (runs in executor since it uses sync requests)
-        loop = asyncio.get_event_loop()
-        post_id = await loop.run_in_executor(
-            None, create_carousel_post, image_urls, description
-        )
-        
-        dashboard.update_stage("publishing", "done", f"Post ID: {post_id}", 100)
-        dashboard.update_stats(
-            total_published=dashboard.stats["total_published"] + 1
-        )
-        dashboard.pipeline["status"] = "done"
-        
-        await callback.message.edit_text(
-            "🎉 <b>Успішно опубліковано!</b>\n\n"
-            f"📱 Post ID: <code>{post_id}</code>\n"
-            "Перевірте свій Instagram! 🥳\n\n"
-            "Надішліть новий текст для наступного посту."
-        )
-        
-    except InstagramPublishError as e:
-        logger.error(f"Instagram publish error: {e}")
-        dashboard.update_stage("publishing", "error", str(e)[:80], 0)
-        dashboard.update_stats(total_errors=dashboard.stats["total_errors"] + 1)
-        await callback.message.edit_text(
-            f"❌ <b>Помилка публікації:</b>\n<code>{str(e)[:400]}</code>\n\n"
-            "Перевірте налаштування Instagram API в .env файлі.\n"
-            "Надішліть /start, щоб почати знову."
-        )
-    except Exception as e:
-        logger.error(f"Publish error: {e}", exc_info=True)
-        dashboard.update_stage("publishing", "error", str(e)[:80], 0)
-        dashboard.update_stats(total_errors=dashboard.stats["total_errors"] + 1)
-        await callback.message.edit_text(
-            f"❌ <b>Неочікувана помилка:</b>\n<code>{str(e)[:400]}</code>"
-        )
-    finally:
-        if server_runner:
-            await server_runner.cleanup()
-        await state.clear()
-        await state.set_state(BotStates.idle)
-
-
+# ─── Publish callbacks (Manual finalization) ─────────────────
 @router.callback_query(BotStates.publish_confirm, F.data == CB_EDIT_DESC)
 async def cb_edit_description(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await callback.message.edit_text(
-        "Як ви хочете змінити опис?",
+        "Як ви хочете змінить опис?",
         reply_markup=get_description_keyboard(),
     )
     await state.set_state(BotStates.description_choice)
